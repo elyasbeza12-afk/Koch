@@ -7,7 +7,7 @@ dotenv.config();
 
 const TOKEN = process.env.BOT_TOKEN;
 const CHANNEL = process.env.CHANNEL;
-const CHANNEL_LINK = process.env.CHANNEL_LINK;
+const CHANNEL_LINK = process.env.CHANNEL_LINK;https://t.me/koch1238if
 const ADMIN_ID = Number(process.env.ADMIN_ID || 8269652877);
 const REWARD = Number(process.env.REWARD || 1);
 
