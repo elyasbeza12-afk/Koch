@@ -1,0 +1,14 @@
+
+{
+  "name": "telegram-bot",
+  "version": "1.0.0",
+  "description": "Telegram referral bot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "node-telegram-bot-api": "^0.66.0",
+    "dotenv": "^16.4.5"
+  }
+}
