@@ -1,206 +1,201 @@
 
-import asyncio
-import os
-import sqlite3
+import TelegramBot from "node-telegram-bot-api";
+import dotenv from "dotenv";
+import fs from "fs";
 
-from aiogram import Bot, Dispatcher, types
-from aiogram.filters import CommandStart, Command
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+dotenv.config();
 
-TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = 8269652877
+const TOKEN = process.env.BOT_TOKEN;
+const CHANNEL = process.env.CHANNEL;
+const CHANNEL_LINK = process.env.CHANNEL_LINK;
+const ADMIN_ID = Number(process.env.ADMIN_ID || 8269652877);
+const REWARD = Number(process.env.REWARD || 1);
 
-CHANNEL = "@YOUR_CHANNEL"
-CHANNEL_LINK = "https://t.me/YOUR_CHANNEL"
+if (!TOKEN || !CHANNEL || !CHANNEL_LINK) {
+  throw new Error("BOT_TOKEN, CHANNEL and CHANNEL_LINK are required!");
+}
 
-REWARD = 1
+const bot = new TelegramBot(TOKEN, { polling: true });
 
-if not TOKEN:
-    raise RuntimeError("Set BOT_TOKEN environment variable")
+const DB_FILE = "./database.json";
 
-bot = Bot(token=TOKEN)
-dp = Dispatcher()
+let db = { users: {}, referrals: {} };
 
-db = sqlite3.connect("bot.db")
-db.execute("""
-CREATE TABLE IF NOT EXISTS users (
-    user_id INTEGER PRIMARY KEY,
-    balance REAL DEFAULT 0,
-    invited_by INTEGER,
-    paid INTEGER DEFAULT 0
-)
-""")
-db.commit()
+if (fs.existsSync(DB_FILE)) {
+  db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+}
 
+function saveDB() {
+  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+}
 
-def get_user(uid):
-    return db.execute(
-        "SELECT * FROM users WHERE user_id=?", (uid,)
-    ).fetchone()
+function getUser(id) {
+  id = String(id);
 
+  if (!db.users[id]) {
+    db.users[id] = {
+      balance: 0,
+      referredBy: null,
+      rewarded: false
+    };
+    saveDB();
+  }
 
-async def is_joined(uid):
-    try:
-        member = await bot.get_chat_member(CHANNEL, uid)
-        return member.status not in ("left", "kicked")
-    except Exception:
-        return False
+  return db.users[id];
+}
 
+async function isJoined(id) {
+  try {
+    const member = await bot.getChatMember(CHANNEL, id);
+    return ["member", "administrator", "creator"].includes(member.status);
+  } catch (error) {
+    return false;
+  }
+}
 
-def menu():
-    kb = InlineKeyboardBuilder()
-    kb.button(text="💰 Balance", callback_data="balance")
-    kb.button(text="👥 Invite Friends", callback_data="invite")
-    kb.adjust(1)
-    return kb.as_markup()
+function mainMenu() {
+  return {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "💰 Balance", callback_data: "balance" }],
+        [{ text: "👥 Invite Friends", callback_data: "invite" }],
+        [{ text: "📊 Statistics", callback_data: "stats" }]
+      ]
+    }
+  };
+}
 
+async function checkUser(id, chatId) {
+  const joined = await isJoined(id);
 
-@dp.message(CommandStart())
-async def start(message: types.Message):
-    uid = message.from_user.id
-    args = message.text.split()
+  if (!joined) {
+    return bot.sendMessage(chatId, "❗ መጀመሪያ Channel ይቀላቀሉ።", {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "📢 Join Channel", url: CHANNEL_LINK }],
+          [{ text: "✅ Check Join", callback_data: "check_join" }]
+        ]
+      }
+    });
+  }
 
-    db.execute(
-        "INSERT OR IGNORE INTO users(user_id) VALUES(?)",
-        (uid,)
-    )
+  const user = getUser(id);
 
-    if len(args) > 1 and args[1].isdigit():
-        ref = int(args[1])
-        if ref != uid and get_user(ref):
-            user = get_user(uid)
-            if user[2] is None:
-                db.execute(
-                    "UPDATE users SET invited_by=? WHERE user_id=?",
-                    (ref, uid)
-                )
+  if (user.referredBy && !user.rewarded) {
+    const referrer = db.users[String(user.referredBy)];
 
-    db.commit()
+    if (referrer && String(user.referredBy) !== String(id)) {
+      referrer.balance += REWARD;
+      user.rewarded = true;
+      saveDB();
 
-    if not await is_joined(uid):
-        kb = InlineKeyboardBuilder()
-        kb.button(text="📢 Join Channel", url=CHANNEL_LINK)
-        kb.button(text="✅ Check Join", callback_data="check")
-        kb.adjust(1)
+      bot.sendMessage(
+        user.referredBy,
+        `🎉 አዲስ Referral አግኝተሃል!\n💰 ${REWARD} ነጥብ ተጨምሯል።`
+      ).catch(() => {});
+    }
+  }
 
-        await message.answer(
-            "ቦቱን ለመጠቀም ቻናሉን Join አድርግ።",
-            reply_markup=kb.as_markup()
-        )
-        return
+  return bot.sendMessage(chatId, "🎉 እንኳን ደህና መጡ!", mainMenu());
+}
 
-    await message.answer(
-        "Welcome! 🎉\nእንኳን ወደ Bot በደህና መጣህ።",
-        reply_markup=menu()
-    )
+bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
+  const id = msg.from.id;
+  const chatId = msg.chat.id;
 
+  getUser(id);
 
-@dp.callback_query(lambda c: c.data == "check")
-async def check(call: types.CallbackQuery):
-    if await is_joined(call.from_user.id):
-        uid = call.from_user.id
-        user = get_user(uid)
+  const refCode = match[1];
 
-        if user and user[2] and user[3] == 0:
-            db.execute(
-                "UPDATE users SET balance=balance+? WHERE user_id=?",
-                (REWARD, user[2])
-            )
-            db.execute(
-                "UPDATE users SET paid=1 WHERE user_id=?",
-                (uid,)
-            )
-            db.commit()
+  if (refCode && refCode.startsWith("ref_")) {
+    const referrerId = refCode.replace("ref_", "");
 
-        await call.message.edit_text(
-            "✅ Join ተረጋግጧል!",
-            reply_markup=menu()
-        )
-    else:
-        await call.answer(
-            "እባክህ ቻናሉን Join አድርግ!",
-            show_alert=True
-        )
+    if (
+      referrerId !== String(id) &&
+      db.users[referrerId] &&
+      !db.users[String(id)].referredBy
+    ) {
+      db.users[String(id)].referredBy = referrerId;
+      saveDB();
+    }
+  }
 
+  await checkUser(id, chatId);
+});
 
-@dp.callback_query(lambda c: c.data == "balance")
-async def show_balance(call: types.CallbackQuery):
-    user = get_user(call.from_user.id)
-    amount = user[1] if user else 0
-    await call.message.answer(
-        f"💰 Your Balance: {amount} Points"
-    )
-    await call.answer()
+bot.on("callback_query", async (query) => {
+  const id = query.from.id;
+  const chatId = query.message.chat.id;
 
+  await bot.answerCallbackQuery(query.id).catch(() => {});
 
-@dp.callback_query(lambda c: c.data == "invite")
-async def invite(call: types.CallbackQuery):
-    uid = call.from_user.id
-    link = f"https://t.me/{(await bot.get_me()).username}?start={uid}"
+  if (query.data === "check_join") {
+    return checkUser(id, chatId);
+  }
 
-    await call.message.answer(
-        f"👥 Your Referral Link:\n{link}\n\n"
-        "ጓደኞችህን ጋብዝ!"
-    )
-    await call.answer()
+  if (!(await isJoined(id))) {
+    return checkUser(id, chatId);
+  }
 
+  const user = getUser(id);
 
-@dp.message(Command("admin"))
-async def admin(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+  if (query.data === "balance") {
+    return bot.sendMessage(
+      chatId,
+      `💰 Your Balance: ${user.balance} Points`
+    );
+  }
 
-    count = db.execute(
-        "SELECT COUNT(*) FROM users"
-    ).fetchone()[0]
+  if (query.data === "invite") {
+    const me = await bot.getMe();
+    const link = `https://t.me/${me.username}?start=ref_${id}`;
 
-    total = db.execute(
-        "SELECT SUM(balance) FROM users"
-    ).fetchone()[0] or 0
+    return bot.sendMessage(
+      chatId,
+      `👥 Invite your friends!\n\n🔗 Your Link:\n${link}\n\n🎁 Reward: ${REWARD} Point per referral`
+    );
+  }
 
-    await message.answer(
-        f"👑 ADMIN PANEL\n\n"
-        f"Users: {count}\n"
-        f"Total Balance: {total} Points"
-    )
+  if (query.data === "stats") {
+    return bot.sendMessage(
+      chatId,
+      `👥 Total Users: ${Object.keys(db.users).length}`
+    );
+  }
+});
 
+bot.onText(/\/admin/, async (msg) => {
+  if (msg.from.id !== ADMIN_ID) return;
 
-@dp.message(Command("add"))
-async def add_balance(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+  bot.sendMessage(
+    msg.chat.id,
+    `👑 Admin Panel\n\nUsers: ${Object.keys(db.users).length}\n\nAdd balance:\n/add USER_ID AMOUNT`
+  );
+});
 
-    args = message.text.split()
-    if len(args) != 3:
-        await message.answer("/add USER_ID AMOUNT")
-        return
+bot.onText(/\/add (\d+) (\d+)/, async (msg, match) => {
+  if (msg.from.id !== ADMIN_ID) return;
 
-    try:
-        uid = int(args[1])
-        amount = float(args[2])
-    except ValueError:
-        await message.answer("Invalid input")
-        return
+  const userId = match[1];
+  const amount = Number(match[2]);
 
-    if amount <= 0:
-        await message.answer("Amount must be positive")
-        return
+  if (!db.users[userId]) {
+    return bot.sendMessage(msg.chat.id, "❌ User not found.");
+  }
 
-    if not get_user(uid):
-        await message.answer("User not found")
-        return
+  db.users[userId].balance += amount;
+  saveDB();
 
-    db.execute(
-        "UPDATE users SET balance=balance+? WHERE user_id=?",
-        (amount, uid)
-    )
-    db.commit()
-    await message.answer("✅ Balance updated")
+  bot.sendMessage(msg.chat.id, "✅ Balance added successfully.");
 
+  bot.sendMessage(
+    userId,
+    `🎉 Admin added ${amount} points to your balance.`
+  ).catch(() => {});
+});
 
-async def main():
-    await dp.start_polling(bot)
+bot.on("polling_error", (error) => {
+  console.log("Polling error:", error.message);
+});
 
-
-if __name__ == "__main__":
-    asyncio.run(main())
+console.log("🤖 Telegram Bot is running...");
