@@ -5,333 +5,263 @@ import fs from "fs";
 
 dotenv.config();
 
-// BOT SETTINGS
-const TOKEN = process.env.BOT_TOKEN;
-const CHANNEL = process.env.CHANNEL;
-const CHANNEL_LINK = process.env.CHANNEL_LINK;
-const ADMIN_ID = Number(process.env.ADMIN_ID || "8269652877");
-const REWARD = Number(process.env.REWARD || 1);
-
-if (!TOKEN || !CHANNEL || !CHANNEL_LINK) {
-    throw new Error("Missing BOT_TOKEN, CHANNEL or CHANNEL_LINK");
-}
-
-// DATABASE
-const DB_FILE = "./database.json";
-
-let db = {
-    users: {}
-};
-
-if (fs.existsSync(DB_FILE)) {
-    db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-}
-
-db.users ||= {};
-
-function saveDB() {
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
-}
-
-function getUser(id) {
-    const uid = String(id);
-
-    if (!db.users[uid]) {
-        db.users[uid] = {
-            balance: 0,
-            referredBy: null,
-            rewarded: false
-        };
-        saveDB();
-    }
-
-    return db.users[uid];
-}
-
-// TELEGRAM BOT
-const bot = new TelegramBot(TOKEN, {
-    polling: true
+const bot = new TelegramBot(process.env.BOT_TOKEN, {
+  polling: true
 });
 
-// CHECK CHANNEL JOIN
-async function isJoined(userId) {
-    try {
-        const member = await bot.getChatMember(
-            CHANNEL,
-            userId
-        );
+const ADMIN_ID = String(process.env.ADMIN_ID);
+const CHANNELS = ["@koch1238if", "@Ethio_tech57"];
+const REWARD = 3;
+const MIN_WITHDRAW = 50;
+const FILE = "./database.json";
 
-        return [
-            "member",
-            "administrator",
-            "creator"
-        ].includes(member.status);
+let db = { users: {}, withdrawals: [] };
 
-    } catch (error) {
-        console.log("Join check error:", error.message);
-        return false;
-    }
+if (fs.existsSync(FILE)) {
+  db = JSON.parse(fs.readFileSync(FILE, "utf8"));
+  db.users ||= {};
+  db.withdrawals ||= [];
 }
 
-// MAIN MENU
-function mainMenu() {
-    return {
-        reply_markup: {
-            inline_keyboard: [
-                [
-                    {
-                        text: "💰 Balance",
-                        callback_data: "balance"
-                    }
-                ],
-                [
-                    {
-                        text: "👥 Invite Friends",
-                        callback_data: "invite"
-                    }
-                ],
-                [
-                    {
-                        text: "📊 Statistics",
-                        callback_data: "stats"
-                    }
-                ]
-            ]
-        }
+function save() {
+  fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
+}
+
+function user(id) {
+  id = String(id);
+  if (!db.users[id]) {
+    db.users[id] = {
+      balance: 0,
+      referredBy: null,
+      rewarded: false,
+      verified: false,
+      state: null
     };
+    save();
+  }
+  return db.users[id];
 }
 
-// FORCE JOIN
-async function forceJoin(chatId) {
-    return bot.sendMessage(
-        chatId,
-        "⚠️ ቦቱን ለመጠቀም ቻናላችንን Join አድርግ።",
-        {
-            reply_markup: {
-                inline_keyboard: [
-                    [
-                        {
-                            text: "📢 JOIN CHANNEL",
-                            url: CHANNEL_LINK
-                        }
-                    ],
-                    [
-                        {
-                            text: "✅ CHECK JOIN",
-                            callback_data: "check_join"
-                        }
-                    ]
-                ]
-            }
-        }
-    );
-}
-
-// REFERRAL REWARD
-function rewardReferrer(userId) {
-    const user = getUser(userId);
-
-    if (!user.referredBy || user.rewarded) {
-        return;
-    }
-
-    const referrer = db.users[String(user.referredBy)];
-
-    if (!referrer) {
-        return;
-    }
-
-    referrer.balance += REWARD;
-    user.rewarded = true;
-
-    saveDB();
-
-    bot.sendMessage(
-        user.referredBy,
-        `🎉 New Referral!\n💰 ${REWARD} Points added to your balance.`
-    ).catch(() => {});
-}
-
-// START COMMAND
-bot.onText(/^\/start(?:\s+(.+))?$/, async (msg, match) => {
+async function joined(id) {
+  for (const channel of CHANNELS) {
     try {
-        const id = msg.from.id;
+      const m = await bot.getChatMember(channel, id);
+      if (!["member", "administrator", "creator"].includes(m.status))
+        return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 
-        const isNew = !db.users[String(id)];
+async function menu(id) {
+  const u = user(id);
+  const me = await bot.getMe();
+  const link = `https://t.me/${me.username}?start=${id}`;
 
-        getUser(id);
+  return bot.sendMessage(id,
+    `🎉 Welcome!\n\n💰 Balance: ${u.balance} Birr\n\n👥 Invite friends:\n${link}`,
+    {
+      reply_markup: {
+        keyboard: [
+          ["💰 My Balance", "👥 Invite Friends"],
+          ["💳 Withdraw"]
+        ],
+        resize_keyboard: true
+      }
+    }
+  );
+}
 
-        const refCode = match[1];
+bot.onText(/\/start(?:\s+(\d+))?/, async (msg, match) => {
+  const id = String(msg.from.id);
+  const isNew = !db.users[id];
+  const u = user(id);
+  const ref = match[1];
 
-        if (isNew && refCode && refCode.startsWith("ref_")) {
-            const referrerId = refCode.substring(4);
+  if (isNew && ref && ref !== id && db.users[ref]) {
+    u.referredBy = ref;
+    save();
+  }
 
-            if (
-                /^\d+$/.test(referrerId) &&
-                referrerId !== String(id) &&
-                db.users[referrerId]
-            ) {
-                db.users[String(id)].referredBy = referrerId;
-                saveDB();
-            }
-        }
+  await bot.sendMessage(id,
+    "👋 Welcome!\n\nJoin both channels to continue.",
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Join Channel 1", url: "https://t.me/koch1238if" }],
+          [{ text: "Join Channel 2", url: "https://t.me/Ethio_tech57" }],
+          [{ text: "✅ Check Membership", callback_data: "check" }]
+        ]
+      }
+    }
+  );
+});
 
-        if (!(await isJoined(id))) {
-            return forceJoin(msg.chat.id);
-        }
+bot.on("callback_query", async q => {
+  const id = String(q.from.id);
+  const u = user(id);
 
-        rewardReferrer(id);
+  if (q.data === "check") {
+    if (!(await joined(id))) {
+      return bot.answerCallbackQuery(q.id, {
+        text: "Please join both channels first!",
+        show_alert: true
+      });
+    }
 
-        return bot.sendMessage(
-            msg.chat.id,
-            "🎉 Welcome to our Bot!",
-            mainMenu()
+    if (!u.verified) {
+      u.verified = true;
+
+      if (u.referredBy && !u.rewarded) {
+        const ref = user(u.referredBy);
+        ref.balance += REWARD;
+        u.rewarded = true;
+
+        bot.sendMessage(u.referredBy,
+          "🎉 New verified referral!\n💰 You earned 3 Birr."
         );
-
-    } catch (error) {
-        console.log("Start error:", error.message);
-    }
-});
-
-// BUTTON HANDLERS
-bot.on("callback_query", async (query) => {
-    const id = query.from.id;
-    const chatId = query.message.chat.id;
-
-    try {
-        if (query.data === "check_join") {
-            if (!(await isJoined(id))) {
-                await bot.answerCallbackQuery(query.id, {
-                    text: "❌ Please join our channel first!",
-                    show_alert: true
-                });
-                return;
-            }
-
-            rewardReferrer(id);
-
-            await bot.answerCallbackQuery(query.id, {
-                text: "✅ Join verified!"
-            });
-
-            return bot.sendMessage(
-                chatId,
-                "🎉 Join verified! Welcome.",
-                mainMenu()
-            );
-        }
-
-        if (!(await isJoined(id))) {
-            await bot.answerCallbackQuery(query.id);
-            return forceJoin(chatId);
-        }
-
-        const user = getUser(id);
-
-        if (query.data === "balance") {
-            await bot.answerCallbackQuery(query.id);
-
-            return bot.sendMessage(
-                chatId,
-                `💰 YOUR BALANCE\n\n${user.balance} Points`
-            );
-        }
-
-        if (query.data === "invite") {
-            const me = await bot.getMe();
-
-            const link =
-                `https://t.me/${me.username}?start=ref_${id}`;
-
-            await bot.answerCallbackQuery(query.id);
-
-            return bot.sendMessage(
-                chatId,
-                `👥 INVITE FRIENDS\n\nYour Link:\n${link}\n\n🎁 Reward: ${REWARD} Points per valid referral.`
-            );
-        }
-
-        if (query.data === "stats") {
-            await bot.answerCallbackQuery(query.id);
-
-            return bot.sendMessage(
-                chatId,
-                `📊 TOTAL USERS: ${Object.keys(db.users).length}`
-            );
-        }
-
-    } catch (error) {
-        console.log("Button error:", error.message);
-
-        await bot.answerCallbackQuery(query.id).catch(() => {});
-    }
-});
-
-// ADMIN PANEL
-bot.onText(/^\/admin$/, async (msg) => {
-    if (msg.from.id !== ADMIN_ID) {
-        return;
+      }
+      save();
     }
 
-    const totalUsers = Object.keys(db.users).length;
+    await bot.answerCallbackQuery(q.id, {
+      text: "Membership verified!"
+    });
+    return menu(id);
+  }
 
-    const totalBalance = Object.values(db.users)
-        .reduce((sum, user) => sum + user.balance, 0);
-
-    return bot.sendMessage(
-        msg.chat.id,
-        `👑 ADMIN PANEL\n\n👥 Total Users: ${totalUsers}\n💰 Total Balance: ${totalBalance} Points\n\n/add USER_ID AMOUNT\n/users`
-    );
-});
-
-// ADD BALANCE
-bot.onText(/^\/add (\d+) (\d+(?:\.\d+)?)$/, async (msg, match) => {
-    if (msg.from.id !== ADMIN_ID) {
-        return;
+  if (q.data.startsWith("paid_") || q.data.startsWith("reject_")) {
+    if (id !== ADMIN_ID) {
+      return bot.answerCallbackQuery(q.id, {
+        text: "Admin only!",
+        show_alert: true
+      });
     }
 
-    const userId = match[1];
-    const amount = Number(match[2]);
-
-    if (amount <= 0) {
-        return bot.sendMessage(msg.chat.id, "Invalid amount.");
-    }
-
-    if (!db.users[userId]) {
-        return bot.sendMessage(msg.chat.id, "User not found.");
-    }
-
-    db.users[userId].balance += amount;
-    saveDB();
-
-    await bot.sendMessage(
-        msg.chat.id,
-        `✅ ${amount} Points added successfully.`
+    const [action, rawId] = q.data.split("_");
+    const request = db.withdrawals.find(
+      x => x.id === Number(rawId)
     );
 
-    bot.sendMessage(
-        userId,
-        `🎉 Admin added ${amount} Points to your balance.`
-    ).catch(() => {});
-});
-
-// USER COUNT
-bot.onText(/^\/users$/, async (msg) => {
-    if (msg.from.id !== ADMIN_ID) {
-        return;
+    if (!request || request.status !== "pending") {
+      return bot.answerCallbackQuery(q.id, {
+        text: "Request already processed."
+      });
     }
 
-    const users = Object.keys(db.users).length;
+    if (action === "paid") {
+      request.status = "paid";
+      await bot.sendMessage(request.userId,
+        `✅ Your withdrawal of ${request.amount} Birr was marked as paid.`
+      );
+    } else {
+      request.status = "rejected";
+      user(request.userId).balance += request.amount;
+      await bot.sendMessage(request.userId,
+        `❌ Withdrawal rejected. ${request.amount} Birr refunded to your balance.`
+      );
+    }
 
-    return bot.sendMessage(
-        msg.chat.id,
-        `👥 Total registered users: ${users}`
+    save();
+    await bot.answerCallbackQuery(q.id, {
+      text: "Updated successfully."
+    });
+    return bot.editMessageReplyMarkup(
+      { inline_keyboard: [] },
+      { chat_id: q.message.chat.id, message_id: q.message.message_id }
     );
+  }
+
+  bot.answerCallbackQuery(q.id);
 });
 
-// ERROR HANDLING
-bot.on("polling_error", (error) => {
-    console.log("Polling error:", error.message);
+bot.on("message", async msg => {
+  if (!msg.text || msg.text.startsWith("/")) return;
+
+  const id = String(msg.from.id);
+  const u = user(id);
+  const text = msg.text.trim();
+
+  if (text === "💰 My Balance") {
+    return bot.sendMessage(id, `💰 Your balance: ${u.balance} Birr`);
+  }
+
+  if (text === "👥 Invite Friends") {
+    const me = await bot.getMe();
+    return bot.sendMessage(id,
+      `🔗 Your invite link:\nhttps://t.me/${me.username}?start=${id}\n\n💰 Each verified invite earns 3 Birr.`
+    );
+  }
+
+  if (text === "💳 Withdraw") {
+    if (u.balance < MIN_WITHDRAW) {
+      return bot.sendMessage(id,
+        `Minimum withdrawal is 50 Birr.\nYour balance: ${u.balance} Birr`
+      );
+    }
+
+    u.state = "amount";
+    save();
+    return bot.sendMessage(id,
+      `Enter withdrawal amount.\nMinimum: 50 Birr\nAvailable: ${u.balance} Birr`
+    );
+  }
+
+  if (u.state === "amount") {
+    const amount = Number(text);
+
+    if (!Number.isInteger(amount) ||
+        amount < MIN_WITHDRAW || amount > u.balance) {
+      return bot.sendMessage(id, "Invalid amount. Try again.");
+    }
+
+    u.pendingAmount = amount;
+    u.state = "phone";
+    save();
+    return bot.sendMessage(id, "Enter your Telebirr phone number:");
+  }
+
+  if (u.state === "phone") {
+    const phone = text.replace(/\s/g, "");
+
+    if (!/^(09|07)\d{8}$/.test(phone)) {
+      return bot.sendMessage(id, "Enter a valid 10-digit number.");
+    }
+
+    const amount = u.pendingAmount;
+    u.balance -= amount;
+    u.state = null;
+    delete u.pendingAmount;
+
+    const request = {
+      id: Date.now(),
+      userId: id,
+      amount,
+      phone,
+      status: "pending"
+    };
+
+    db.withdrawals.push(request);
+    save();
+
+    await bot.sendMessage(id,
+      "✅ Withdrawal request submitted!\nYour request is pending."
+    );
+
+    await bot.sendMessage(ADMIN_ID,
+      `💳 NEW WITHDRAWAL\n\nUser: ${id}\nAmount: ${amount} Birr\nTelebirr: ${phone}`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "✅ Mark Paid", callback_data: `paid_${request.id}` }],
+            [{ text: "❌ Reject & Refund", callback_data: `reject_${request.id}` }]
+          ]
+        }
+      }
+    );
+  }
 });
 
-console.log("🤖 BOT STARTED SUCCESSFULLY!");
+console.log("Bot is running!");
