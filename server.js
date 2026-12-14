@@ -42,18 +42,33 @@ function user(id) {
   return db.users[id];
 }
 
+
 async function joined(id) {
   for (const channel of CHANNELS) {
     try {
       const m = await bot.getChatMember(channel, id);
-      if (!["member", "administrator", "creator"].includes(m.status))
+
+      const isMember =
+        ["member", "administrator", "creator"].includes(m.status) ||
+        (m.status === "restricted" && m.is_member);
+
+      if (!isMember) {
+        console.log("Not joined:", channel, m.status);
         return false;
-    } catch {
+      }
+    } catch (error) {
+      console.error(
+        "Join check error:",
+        channel,
+        error.response?.body || error.message
+      );
       return false;
     }
   }
+
   return true;
 }
+
 
 async function menu(id) {
   const u = user(id);
